@@ -1,7 +1,11 @@
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
+import { disableAppZoom } from './utils/disableZoom';
 import { ensureCanvasAppleTouchIcon } from './utils/generateTouchIcon';
+
+// Prevent pinch, double-tap, wheel, and keyboard zooming across mobile & desktop
+disableAppZoom();
 
 // Generate crisp 180x180 PNG apple-touch-icon on Pure OLED Black (#000000)
 ensureCanvasAppleTouchIcon();

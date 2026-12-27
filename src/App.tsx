@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  User,
+} from 'firebase/auth';
 import { AboutNovaXView } from './components/AboutNovaXView';
 import { AddTickerModal } from './components/AddTickerModal';
 import { BottomDock } from './components/BottomDock';
@@ -21,7 +28,7 @@ import {
   STARTER_SYMBOLS,
 } from './data/defaults';
 import { useOnlineStatus } from './hooks/usePWAInstall';
-import { auth, googleProvider } from './lib/firebase';
+import { auth, authPopupResolver, googleProvider } from './lib/firebase';
 import { fetchBatchFundamentals, fetchBatchQuotes, fetchStockQuote } from './services/marketData';
 import {
   appendUserTrade,
@@ -178,6 +185,10 @@ export default function App() {
   // Sync Firebase Auth state & load/initialize user profile, holdings, and trades
   useEffect(() => {
     let active = true;
+    void getRedirectResult(auth, authPopupResolver).catch((err) => {
+      console.error('Redirect sign-in check failed:', err);
+    });
+
     const unsubscribe = onAuthStateChanged(auth, async (u) => {
       if (!active) return;
       if (!u) {
@@ -240,7 +251,11 @@ export default function App() {
   }, [showToast]);
 
   const handleSignIn = useCallback(async () => {
-    await signInWithPopup(auth, googleProvider);
+    await signInWithPopup(auth, googleProvider, authPopupResolver);
+  }, []);
+
+  const handleSignInRedirect = useCallback(async () => {
+    await signInWithRedirect(auth, googleProvider, authPopupResolver);
   }, []);
 
   const handleSignOut = useCallback(async () => {
@@ -925,6 +940,7 @@ export default function App() {
           tradeCount={trades.length}
           onClose={() => setShowProfileModal(false)}
           onSignIn={handleSignIn}
+          onSignInRedirect={handleSignInRedirect}
           onSignOut={handleSignOut}
           onSaveProfile={handleSaveProfileDetails}
           onSyncNow={handleSyncNow}

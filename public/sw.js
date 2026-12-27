@@ -1,4 +1,4 @@
-const CACHE_NAME = 'xfund-shell-v2';
+const CACHE_NAME = 'xfund-shell-v3';
 const APP_SHELL = ['/', '/index.html', '/manifest.json', '/icon.svg', '/apple-touch-icon.png'];
 
 self.addEventListener('install', (event) => {
@@ -24,8 +24,12 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  // Always bypass cache for live quote telemetry calls
-  if (url.pathname.startsWith('/api/')) {
+  // Never intercept cross-origin, live telemetry API, or Firebase Auth handler requests
+  if (
+    url.origin !== self.location.origin ||
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/__/auth/')
+  ) {
     return;
   }
 

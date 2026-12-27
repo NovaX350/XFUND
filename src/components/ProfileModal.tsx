@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   Cloud,
+  Copy,
+  ExternalLink,
   LogOut,
   Pencil,
   Plus,
@@ -11,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { KNOWN_COMPANIES } from '../data/defaults';
+import { AuthEnvironmentInfo, checkAuthEnvironment } from '../lib/firebase';
 import { UserProfile } from '../services/profileService';
 import { Holding, StockQuote } from '../types';
 import {
@@ -33,6 +37,7 @@ interface ProfileModalProps {
   tradeCount: number;
   onClose: () => void;
   onSignIn: () => Promise<void>;
+  onSignInRedirect?: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onSaveProfile: (displayName: string, handle: string) => Promise<void>;
   onSyncNow: () => Promise<void>;
@@ -50,6 +55,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   tradeCount,
   onClose,
   onSignIn,
+  onSignInRedirect,
   onSignOut,
   onSaveProfile,
   onSyncNow,
@@ -58,11 +64,24 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 }) => {
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authEnv, setAuthEnv] = useState<AuthEnvironmentInfo | null>(null);
+  const [copiedTarget, setCopiedTarget] = useState<'host' | 'url' | null>(null);
   const [editing, setEditing] = useState(false);
   const [nameInput, setNameInput] = useState(profile?.displayName || '');
   const [handleInput, setHandleInput] = useState(profile?.handle || '');
   const [saving, setSaving] = useState(false);
   const [savedFlag, setSavedFlag] = useState(false);
+
+  useEffect(() => {
+    if (profile) return;
+    let active = true;
+    void checkAuthEnvironment().then((info) => {
+      if (active) setAuthEnv(info);
+    });
+    return () => {
+      active = false;
+    };
+  }, [profile]);
 
   useEffect(() => {
     setNameInput(profile?.displayName || '');
@@ -100,21 +119,66 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     return { marketValue, costBasis, unrealized, unrealizedPct };
   }, [sortedHoldings, quotes]);
 
+  const mapAuthErrorMessage = (err: unknown): string => {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const msg = err instanceof Error ? err.message : '';
+    const host = authEnv?.currentHost || (typeof window !== 'undefined' ? window.location.hostname : '');
+    if (code.includes('popup-closed-by-user') || msg.includes('popup-closed')) {
+      return 'Sign-in cancelled. Tap below to try again.';
+    }
+    if (code.includes('popup-blocked') || msg.includes('popup-blocked')) {
+      return 'Your browser blocked the sign-in popup. Allow popups for this site or open XFUND in Safari.';
+    }
+    if (code.includes('unauthorized-domain') || msg.includes('unauthorized-domain')) {
+      return host
+        ? `This domain (${host}) is not listed under Authorized domains in Firebase Authentication.`
+        : 'This domain is not authorized for Google Sign-In.';
+    }
+    if (code.includes('bad-request') || msg.includes('bad-request')) {
+      return 'Google Sign-In returned an invalid action response. Open XFUND directly in Safari or verify this domain is authorized in Firebase.';
+    }
+    if (code.includes('operation-not-supported-in-this-environment')) {
+      return 'Google Sign-In popups are not supported inside this embedded viewer. Open XFUND in Safari or Chrome.';
+    }
+    if (code.includes('network-request-failed')) {
+      return 'Network error while connecting to Google Sign-In. Check your connection and try again.';
+    }
+    return 'Unable to sign in right now. If you are on an iPhone Home Screen shortcut, open XFUND in Safari and try again.';
+  };
+
+  const handleCopyText = async (text: string, target: 'host' | 'url') => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedTarget(target);
+      window.setTimeout(() => setCopiedTarget(null), 1800);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  };
+
   const handleSignInClick = async () => {
     setAuthError(null);
     setSigningIn(true);
     try {
       await onSignIn();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Sign-in was cancelled or blocked.';
-      setAuthError(
-        msg.includes('popup-closed') || msg.includes('cancelled')
-          ? 'Sign-in cancelled. Tap below to try again.'
-          : msg.includes('popup-blocked')
-          ? 'Your browser blocked the sign-in popup. Allow popups for this site and try again.'
-          : 'Unable to sign in right now. Please try again.'
-      );
+      setAuthError(mapAuthErrorMessage(err));
     } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleRedirectClick = async () => {
+    if (!onSignInRedirect) return;
+    setAuthError(null);
+    setSigningIn(true);
+    try {
+      await onSignInRedirect();
+    } catch (err) {
+      setAuthError(mapAuthErrorMessage(err));
       setSigningIn(false);
     }
   };
@@ -228,18 +292,124 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 </p>
               )}
 
-              {authError && (
-                <p className="text-xs font-mono text-center text-[#F87171]">{authError}</p>
+              {authEnv?.domainAuthorized === false && (
+                <div className="rounded-2xl bg-[#000000] border border-[#F87171]/40 p-3.5 space-y-2.5">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="w-4 h-4 text-[#F87171] shrink-0 mt-0.5" aria-hidden="true" />
+                    <div className="min-w-0 space-y-1">
+                      <p className="text-xs font-semibold text-white">
+                        Domain Not Authorized in Firebase
+                      </p>
+                      <p className="text-[11px] text-[#94A3B8] leading-relaxed">
+                        Google Sign-In shows &ldquo;The requested action is invalid&rdquo; until
+                        this domain is added under Firebase Console &rarr; Authentication &rarr;
+                        Settings &rarr; Authorized domains:
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <code className="flex-1 min-w-0 truncate rounded-lg bg-[#0A0A0A] border border-[#222222] px-2.5 py-1.5 font-mono text-[11px] text-white">
+                      {authEnv.currentHost}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyText(authEnv.currentHost, 'host')}
+                      className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#111111] border border-[#222222] hover:border-[#FFFFFF]/40 font-mono text-[10px] text-white cursor-pointer"
+                    >
+                      {copiedTarget === 'host' ? (
+                        <>
+                          <Check className="w-3 h-3 text-[#34D399]" />
+                          Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          Copy
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
               )}
 
-              <button
-                type="button"
-                disabled={signingIn}
-                onClick={handleSignInClick}
-                className="w-full min-h-[48px] rounded-xl bg-[#FFFFFF] text-[#000000] text-sm font-bold flex items-center justify-center gap-2 hover:bg-[#E2E8F0] active:scale-[0.99] transition cursor-pointer disabled:opacity-50"
-              >
-                {signingIn ? 'Connecting...' : 'Sign Up / Continue with Google (Free)'}
-              </button>
+              {authEnv?.isIOSStandalone && (
+                <div className="rounded-2xl bg-[#000000] border border-[#333333] p-3.5 space-y-2.5">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="w-4 h-4 text-[#E2E8F0] shrink-0 mt-0.5" aria-hidden="true" />
+                    <div className="min-w-0 space-y-1">
+                      <p className="text-xs font-semibold text-white">
+                        Running as iPhone Home Screen App
+                      </p>
+                      <p className="text-[11px] text-[#94A3B8] leading-relaxed">
+                        Apple&rsquo;s standalone Home Screen view isolates Google Sign-In popups
+                        and can trigger &ldquo;The requested action is invalid.&rdquo; Copy this
+                        link and sign up inside Safari first, or try redirect sign-in below.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleCopyText(authEnv.currentUrl, 'url')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#111111] border border-[#222222] hover:border-[#FFFFFF]/40 font-mono text-[11px] text-white cursor-pointer"
+                    >
+                      {copiedTarget === 'url' ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-[#34D399]" />
+                          Link Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Copy Link for Safari
+                        </>
+                      )}
+                    </button>
+                    <a
+                      href={authEnv.currentUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#111111] border border-[#222222] hover:border-[#FFFFFF]/40 font-mono text-[11px] text-white"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Open in Safari
+                    </a>
+                  </div>
+                </div>
+              )}
+
+              {authError && (
+                <div className="rounded-xl bg-[#F87171]/10 border border-[#F87171]/30 px-3 py-2 text-center space-y-1">
+                  <p className="text-xs font-mono text-[#F87171]">{authError}</p>
+                  {authEnv?.currentHost && (
+                    <p className="text-[10px] font-mono text-[#94A3B8]">
+                      Host: {authEnv.currentHost}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  disabled={signingIn || authEnv?.domainAuthorized === false}
+                  onClick={handleSignInClick}
+                  className="w-full min-h-[48px] rounded-xl bg-[#FFFFFF] text-[#000000] text-sm font-bold flex items-center justify-center gap-2 hover:bg-[#E2E8F0] active:scale-[0.99] transition cursor-pointer disabled:opacity-50"
+                >
+                  {signingIn ? 'Connecting...' : 'Sign Up / Continue with Google (Free)'}
+                </button>
+
+                {onSignInRedirect && authEnv?.isIOS && !authEnv.isInIframe && authEnv.domainAuthorized !== false && (
+                  <button
+                    type="button"
+                    disabled={signingIn}
+                    onClick={handleRedirectClick}
+                    className="w-full min-h-[40px] rounded-xl bg-[#111111] border border-[#222222] hover:border-[#FFFFFF]/40 text-xs font-mono text-[#E2E8F0] flex items-center justify-center transition cursor-pointer disabled:opacity-50"
+                  >
+                    Try Redirect Sign-In (iOS Safari)
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             /* Signed-in Profile & Holdings Underneath */

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import { AboutNovaXView } from './components/AboutNovaXView';
 import { AddTickerModal } from './components/AddTickerModal';
 import { BottomDock } from './components/BottomDock';
@@ -6,6 +7,7 @@ import { Header } from './components/Header';
 import { InvestingView } from './components/InvestingView';
 import { OrderSide } from './components/OrderTicketModal';
 import { PortfolioHud } from './components/PortfolioHud';
+import { ProfileModal } from './components/ProfileModal';
 import { StockSheet } from './components/StockSheet';
 import { TargetCalcView } from './components/TargetCalcView';
 import { TradeLogView } from './components/TradeLogView';
@@ -19,7 +21,21 @@ import {
   STARTER_SYMBOLS,
 } from './data/defaults';
 import { useOnlineStatus } from './hooks/usePWAInstall';
+import { auth, googleProvider } from './lib/firebase';
 import { fetchBatchFundamentals, fetchBatchQuotes, fetchStockQuote } from './services/marketData';
+import {
+  appendUserTrade,
+  clearUserCloudPortfolio,
+  createUserProfile,
+  deleteUserHolding,
+  loadUserHoldings,
+  loadUserProfile,
+  loadUserTrades,
+  saveUserHolding,
+  updateUserCashBalance,
+  updateUserProfileDetails,
+  UserProfile,
+} from './services/profileService';
 import { Holding, MarketStatusInfo, StockQuote, TabId, Timeframe, TradeRecord } from './types';
 import { formatCurrency, formatShares } from './utils/format';
 import { getUSMarketStatus } from './utils/marketHours';
@@ -131,6 +147,11 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('portfolio');
   const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [syncingCloud, setSyncingCloud] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [searching, setSearching] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -138,8 +159,14 @@ export default function App() {
   const isOnline = useOnlineStatus();
   const toastTimer = useRef<number | null>(null);
   const holdingsRef = useRef<Holding[]>(holdings);
+  const tradesRef = useRef<TradeRecord[]>(trades);
+  const cashRef = useRef<number>(cashBalance);
+  const profileRef = useRef<UserProfile | null>(profile);
   const quotesRef = useRef<Record<string, StockQuote>>(quotes);
   holdingsRef.current = holdings;
+  tradesRef.current = trades;
+  cashRef.current = cashBalance;
+  profileRef.current = profile;
   quotesRef.current = quotes;
 
   const showToast = useCallback((msg: string) => {
@@ -147,6 +174,122 @@ export default function App() {
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), 2800);
   }, []);
+
+  // Sync Firebase Auth state & load/initialize user profile, holdings, and trades
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, async (u) => {
+      if (!active) return;
+      if (!u) {
+        setAuthUser(null);
+        setProfile(null);
+        setAuthLoading(false);
+        return;
+      }
+
+      setAuthUser(u);
+      setAuthLoading(true);
+      try {
+        const existingProfile = await loadUserProfile(u.uid);
+        if (!active) return;
+
+        if (!existingProfile) {
+          const created = await createUserProfile(u, cashRef.current);
+          if (!active) return;
+          setProfile(created);
+
+          // Migrate existing local holdings & recent trades under the new profile
+          const localHoldings = holdingsRef.current.filter((h) => h.shares > 0);
+          const localTrades = tradesRef.current.slice(0, 50);
+          await Promise.all([
+            ...localHoldings.map((h) => saveUserHolding(u.uid, h)),
+            ...localTrades.map((t) => appendUserTrade(u.uid, t)),
+          ]);
+          if (localHoldings.length > 0) {
+            showToast(`Profile created · Synced ${localHoldings.length} positions`);
+          } else {
+            showToast('Welcome to XFUND! Profile created');
+          }
+        } else {
+          const [cloudHoldings, cloudTrades] = await Promise.all([
+            loadUserHoldings(u.uid),
+            loadUserTrades(u.uid),
+          ]);
+          if (!active) return;
+          setProfile(existingProfile);
+          setHoldings(cloudHoldings);
+          setTrades(cloudTrades);
+          setCashBalance(existingProfile.cashBalance);
+          if (cloudHoldings.length > 0) {
+            setWatchlistSymbols((prev) =>
+              Array.from(new Set([...cloudHoldings.map((h) => h.symbol.toUpperCase()), ...prev]))
+            );
+          }
+        }
+      } catch (err) {
+        console.error('Failed to sync profile from Firestore:', err);
+      } finally {
+        if (active) setAuthLoading(false);
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [showToast]);
+
+  const handleSignIn = useCallback(async () => {
+    await signInWithPopup(auth, googleProvider);
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    await signOut(auth);
+    showToast('Signed out of XFUND profile');
+  }, [showToast]);
+
+  const handleSaveProfileDetails = useCallback(
+    async (displayName: string, handle: string) => {
+      const uid = authUser?.uid || profileRef.current?.uid;
+      if (!uid) return;
+      const updated = await updateUserProfileDetails(
+        uid,
+        displayName,
+        handle,
+        profileRef.current?.photoURL
+      );
+      setProfile((prev) =>
+        prev ? { ...prev, displayName: updated.displayName, handle: updated.handle } : prev
+      );
+      showToast('Profile updated');
+    },
+    [authUser?.uid, showToast]
+  );
+
+  const handleSyncNow = useCallback(async () => {
+    const uid = authUser?.uid || profileRef.current?.uid;
+    if (!uid) return;
+    setSyncingCloud(true);
+    try {
+      const [cloudProfile, cloudHoldings, cloudTrades] = await Promise.all([
+        loadUserProfile(uid),
+        loadUserHoldings(uid),
+        loadUserTrades(uid),
+      ]);
+      if (cloudProfile) {
+        setProfile(cloudProfile);
+        setCashBalance(cloudProfile.cashBalance);
+      }
+      setHoldings(cloudHoldings);
+      setTrades(cloudTrades);
+      showToast('Profile & holdings synced');
+    } catch (err) {
+      console.error('Cloud sync failed:', err);
+      showToast('Unable to sync right now');
+    } finally {
+      setSyncingCloud(false);
+    }
+  }, [authUser?.uid, showToast]);
 
   // Tick US Market Hours countdown every 1s
   useEffect(() => {
@@ -273,20 +416,24 @@ export default function App() {
 
   const appendTradeRecord = useCallback(
     (entry: Omit<TradeRecord, 'id' | 'timestamp'>) => {
-      setTrades((prev) => [
-        {
-          ...entry,
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          timestamp: Date.now(),
-          shares: Number(entry.shares.toFixed(6)),
-          executionPrice: Number(entry.executionPrice.toFixed(4)),
-          totalDollarAmount: Number(entry.totalDollarAmount.toFixed(2)),
-          ...(entry.realizedPnL !== undefined
-            ? { realizedPnL: Number(entry.realizedPnL.toFixed(2)) }
-            : {}),
-        },
-        ...prev.slice(0, 499),
-      ]);
+      const record: TradeRecord = {
+        ...entry,
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: Date.now(),
+        shares: Number(entry.shares.toFixed(6)),
+        executionPrice: Number(entry.executionPrice.toFixed(4)),
+        totalDollarAmount: Number(entry.totalDollarAmount.toFixed(2)),
+        ...(entry.realizedPnL !== undefined
+          ? { realizedPnL: Number(entry.realizedPnL.toFixed(2)) }
+          : {}),
+      };
+      setTrades((prev) => [record, ...prev.slice(0, 499)]);
+      const uid = profileRef.current?.uid;
+      if (uid) {
+        appendUserTrade(uid, record).catch((err) =>
+          console.error('Failed to mirror trade to Firestore:', err)
+        );
+      }
     },
     []
   );
@@ -301,6 +448,14 @@ export default function App() {
       const liveQuotePrice = quotesRef.current[upper]?.price ?? avgCost;
       const resolvedName = name || prevHolding?.name || KNOWN_COMPANIES[upper] || upper;
 
+      const updatedHolding: Holding = {
+        symbol: upper,
+        name: resolvedName,
+        shares,
+        avgCost,
+        addedAt: prevHolding?.addedAt ?? Date.now(),
+      };
+
       setHoldings((prev) => {
         if (shares <= 0) {
           return prev.filter((h) => h.symbol !== upper);
@@ -311,8 +466,21 @@ export default function App() {
           copy[idx] = { ...copy[idx], name: resolvedName, shares, avgCost };
           return copy;
         }
-        return [{ symbol: upper, name: resolvedName, shares, avgCost, addedAt: Date.now() }, ...prev];
+        return [updatedHolding, ...prev];
       });
+
+      const uid = profileRef.current?.uid;
+      if (uid) {
+        if (shares <= 0) {
+          deleteUserHolding(uid, upper).catch((err) =>
+            console.error('Failed to delete holding in Firestore:', err)
+          );
+        } else {
+          saveUserHolding(uid, updatedHolding).catch((err) =>
+            console.error('Failed to save holding in Firestore:', err)
+          );
+        }
+      }
 
       if (Math.abs(delta) > 1e-6) {
         if (delta > 0) {
@@ -361,38 +529,43 @@ export default function App() {
       const resolvedName = name || KNOWN_COMPANIES[upper] || upper;
       const prevHolding = holdingsRef.current.find((h) => h.symbol === upper);
 
+      const uid = profileRef.current?.uid;
+
       if (side === 'buy') {
         if (!options?.directBuy) {
-          setCashBalance((prev) => Math.max(0, Number((prev - totalUsd).toFixed(2))));
+          const nextCash = Math.max(0, Number((cashRef.current - totalUsd).toFixed(2)));
+          setCashBalance(nextCash);
+          if (uid) {
+            updateUserCashBalance(uid, nextCash).catch((err) =>
+              console.error('Failed to update cash in Firestore:', err)
+            );
+          }
         }
+        const prevShares = Math.max(0, prevHolding?.shares ?? 0);
+        const prevCost = prevShares * (prevHolding?.avgCost || price);
+        const newShares = prevShares + shares;
+        const newAvgCost = newShares > 0 ? (prevCost + totalUsd) / newShares : price;
+        const nextHolding: Holding = {
+          symbol: upper,
+          name: resolvedName,
+          shares: Number(newShares.toFixed(6)),
+          avgCost: Number(newAvgCost.toFixed(4)),
+          addedAt: prevHolding?.addedAt ?? Date.now(),
+        };
         setHoldings((prev) => {
           const idx = prev.findIndex((h) => h.symbol === upper);
           if (idx >= 0) {
-            const curr = prev[idx];
-            const prevShares = Math.max(0, curr.shares);
-            const prevCost = prevShares * (curr.avgCost || price);
-            const newShares = prevShares + shares;
-            const newAvgCost = newShares > 0 ? (prevCost + totalUsd) / newShares : price;
             const copy = [...prev];
-            copy[idx] = {
-              ...curr,
-              name: resolvedName,
-              shares: Number(newShares.toFixed(6)),
-              avgCost: Number(newAvgCost.toFixed(4)),
-            };
+            copy[idx] = nextHolding;
             return copy;
           }
-          return [
-            {
-              symbol: upper,
-              name: resolvedName,
-              shares: Number(shares.toFixed(6)),
-              avgCost: Number(price.toFixed(4)),
-              addedAt: Date.now(),
-            },
-            ...prev,
-          ];
+          return [nextHolding, ...prev];
         });
+        if (uid) {
+          saveUserHolding(uid, nextHolding).catch((err) =>
+            console.error('Failed to save holding in Firestore:', err)
+          );
+        }
         appendTradeRecord({
           side: 'BUY',
           symbol: upper,
@@ -407,19 +580,31 @@ export default function App() {
       } else {
         const basis = prevHolding?.avgCost ?? price;
         const realizedPnL = (price - basis) * shares;
-        setCashBalance((prev) => Number((prev + totalUsd).toFixed(2)));
+        const nextCash = Number((cashRef.current + totalUsd).toFixed(2));
+        setCashBalance(nextCash);
+        if (uid) {
+          updateUserCashBalance(uid, nextCash).catch((err) =>
+            console.error('Failed to update cash in Firestore:', err)
+          );
+        }
+        const remainingRaw = Math.max(0, (prevHolding?.shares ?? 0) - shares);
+        const remainingShares = remainingRaw < 1e-5 ? 0 : Number(remainingRaw.toFixed(6));
         setHoldings((prev) =>
           prev
-            .map((h) => {
-              if (h.symbol !== upper) return h;
-              const remaining = Math.max(0, h.shares - shares);
-              return {
-                ...h,
-                shares: remaining < 1e-5 ? 0 : Number(remaining.toFixed(6)),
-              };
-            })
+            .map((h) => (h.symbol === upper ? { ...h, shares: remainingShares } : h))
             .filter((h) => h.shares > 0)
         );
+        if (uid) {
+          if (remainingShares <= 0) {
+            deleteUserHolding(uid, upper).catch((err) =>
+              console.error('Failed to delete sold-out holding in Firestore:', err)
+            );
+          } else if (prevHolding) {
+            saveUserHolding(uid, { ...prevHolding, shares: remainingShares }).catch((err) =>
+              console.error('Failed to update holding after sell in Firestore:', err)
+            );
+          }
+        }
         appendTradeRecord({
           side: 'SELL',
           symbol: upper,
@@ -440,6 +625,12 @@ export default function App() {
       const upper = symbol.toUpperCase();
       setHoldings((prev) => prev.filter((h) => h.symbol !== upper));
       setWatchlistSymbols((prev) => prev.filter((s) => s !== upper));
+      const uid = profileRef.current?.uid;
+      if (uid) {
+        deleteUserHolding(uid, upper).catch((err) =>
+          console.error('Failed to remove holding from Firestore:', err)
+        );
+      }
       showToast(`Removed ${upper}`);
     },
     [showToast]
@@ -458,31 +649,26 @@ export default function App() {
         const prevHolding = holdingsRef.current.find((h) => h.symbol === upper);
         const prevShares = prevHolding?.shares ?? 0;
         const delta = shares - prevShares;
+        const nextHolding: Holding = {
+          symbol: upper,
+          name: resolvedName,
+          shares,
+          avgCost: avgCost ?? (prevHolding?.avgCost || q.price),
+          addedAt: prevHolding?.addedAt ?? Date.now(),
+        };
         setHoldings((prev) => {
           const existing = prev.find((h) => h.symbol === upper);
           if (existing) {
-            return prev.map((h) =>
-              h.symbol === upper
-                ? {
-                    ...h,
-                    name: resolvedName,
-                    shares,
-                    avgCost: avgCost ?? (h.avgCost || q.price),
-                  }
-                : h
-            );
+            return prev.map((h) => (h.symbol === upper ? nextHolding : h));
           }
-          return [
-            {
-              symbol: upper,
-              name: resolvedName,
-              shares,
-              avgCost: execPrice,
-              addedAt: Date.now(),
-            },
-            ...prev,
-          ];
+          return [nextHolding, ...prev];
         });
+        const uid = profileRef.current?.uid;
+        if (uid) {
+          saveUserHolding(uid, nextHolding).catch((err) =>
+            console.error('Failed to save added holding to Firestore:', err)
+          );
+        }
         if (delta > 1e-6) {
           appendTradeRecord({
             side: 'BUY',
@@ -546,6 +732,9 @@ export default function App() {
   );
 
   const handleResetDefaults = useCallback(() => {
+    const uid = profileRef.current?.uid;
+    const prevHoldings = holdingsRef.current;
+    const prevTrades = tradesRef.current;
     setHoldings([]);
     setCashBalance(DEFAULT_CASH);
     setTrades([]);
@@ -555,13 +744,38 @@ export default function App() {
     localStorage.setItem(WATCHLIST_STORAGE_KEY, JSON.stringify([...STARTER_SYMBOLS]));
     localStorage.removeItem(TRADES_STORAGE_KEY);
     localStorage.removeItem(LEGACY_TRADES_STORAGE_KEY);
+    if (uid) {
+      clearUserCloudPortfolio(uid, prevHoldings, prevTrades).catch((err) =>
+        console.error('Failed to clear cloud portfolio:', err)
+      );
+    }
     showToast('Portfolio cleared to $0.00');
   }, [showToast]);
 
   const handleResetCash = useCallback(() => {
     setCashBalance(DEFAULT_CASH);
+    const uid = profileRef.current?.uid;
+    if (uid) {
+      updateUserCashBalance(uid, DEFAULT_CASH).catch((err) =>
+        console.error('Failed to reset cash in Firestore:', err)
+      );
+    }
     showToast('Buying power reset to $0.00');
   }, [showToast]);
+
+  const handleEditCash = useCallback(
+    (val: number) => {
+      setCashBalance(val);
+      const uid = profileRef.current?.uid;
+      if (uid) {
+        updateUserCashBalance(uid, val).catch((err) =>
+          console.error('Failed to update cash in Firestore:', err)
+        );
+      }
+      showToast(`Buying power set to ${formatCurrency(val)}`);
+    },
+    [showToast]
+  );
 
   const currentYear = new Date().getFullYear();
   const activeHolding = selectedSymbol
@@ -574,11 +788,13 @@ export default function App() {
         syncing={syncing}
         isOnline={isOnline}
         marketStatus={marketStatus}
+        profile={profile}
         onRefresh={() => {
           refreshQuotes(timeframe, true);
           showToast('Refreshing live quotes...');
         }}
         onLogoClick={() => setActiveTab('portfolio')}
+        onOpenProfile={() => setShowProfileModal(true)}
       />
 
       <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-5 pb-40 space-y-6">
@@ -592,10 +808,7 @@ export default function App() {
               onTimeframeChange={setTimeframe}
               onSelectSymbol={setSelectedSymbol}
               onOpenAdd={() => setShowAddModal(true)}
-              onEditCash={(val) => {
-                setCashBalance(val);
-                showToast(`Buying power set to ${formatCurrency(val)}`);
-              }}
+              onEditCash={handleEditCash}
             />
             <WatchlistView
               watchlistSymbols={watchlistSymbols}
@@ -627,10 +840,7 @@ export default function App() {
             onSelectSymbol={setSelectedSymbol}
             onQuoteUpdate={handleQuoteUpdate}
             onExecuteOrder={handleExecuteOrder}
-            onEditCash={(val) => {
-              setCashBalance(val);
-              showToast(`Buying power set to ${formatCurrency(val)}`);
-            }}
+            onEditCash={handleEditCash}
           />
         )}
 
@@ -701,6 +911,25 @@ export default function App() {
           onQuoteUpdate={handleQuoteUpdate}
           onClose={() => setShowAddModal(false)}
           onAdd={handleAddTicker}
+        />
+      )}
+
+      {showProfileModal && (
+        <ProfileModal
+          profile={profile}
+          authLoading={authLoading}
+          syncingCloud={syncingCloud}
+          holdings={holdings}
+          quotes={quotes}
+          cashBalance={cashBalance}
+          tradeCount={trades.length}
+          onClose={() => setShowProfileModal(false)}
+          onSignIn={handleSignIn}
+          onSignOut={handleSignOut}
+          onSaveProfile={handleSaveProfileDetails}
+          onSyncNow={handleSyncNow}
+          onSelectSymbol={setSelectedSymbol}
+          onOpenAdd={() => setShowAddModal(true)}
         />
       )}
     </div>

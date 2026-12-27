@@ -47,6 +47,39 @@ export function formatCompactNumber(value?: number): string {
   return value.toLocaleString('en-US');
 }
 
+export interface CompanyValuationSummary {
+  isFund: boolean;
+  marketCapLabel: string;
+  marketCapShortLabel: string;
+  marketCapValue?: number;
+  companyValueLabel: string;
+  companyValueShortLabel: string;
+  companyValue?: number;
+}
+
+export function getCompanyValuation(quote?: {
+  marketCap?: number;
+  enterpriseValue?: number;
+  aum?: number;
+  isFund?: boolean;
+}): CompanyValuationSummary {
+  const isFund = Boolean(quote?.isFund || (!quote?.marketCap && quote?.aum));
+  const marketCapValue = isFund ? quote?.aum ?? quote?.marketCap : quote?.marketCap;
+  const companyValue = isFund
+    ? quote?.aum ?? quote?.enterpriseValue ?? quote?.marketCap
+    : quote?.enterpriseValue ?? quote?.marketCap;
+
+  return {
+    isFund,
+    marketCapLabel: isFund ? 'Fund AUM' : 'Market Cap',
+    marketCapShortLabel: isFund ? 'AUM' : 'MCap',
+    marketCapValue,
+    companyValueLabel: isFund ? 'Total Assets' : 'Company Value',
+    companyValueShortLabel: isFund ? 'Assets' : 'Val',
+    companyValue,
+  };
+}
+
 export function formatVolume(value?: number): string {
   if (value === undefined || !Number.isFinite(value) || value <= 0) return '—';
   if (value >= 1e9) return `${(value / 1e9).toFixed(2)}B`;

@@ -138,20 +138,30 @@ function seededNoise(seed: string, index: number): number {
 
 const REFERENCE_PRICES: Record<
   string,
-  { price: number; prevClose: number; high52: number; low52: number; marketCap?: number; volume: number }
+  {
+    price: number;
+    prevClose: number;
+    high52: number;
+    low52: number;
+    marketCap?: number;
+    enterpriseValue?: number;
+    aum?: number;
+    isFund?: boolean;
+    volume: number;
+  }
 > = {
-  NVDA: { price: 141.83, prevClose: 140.81, high52: 158.0, low52: 95.0, marketCap: 3.47e12, volume: 192_400_000 },
-  RKLB: { price: 56.44, prevClose: 57.4, high52: 64.2, low52: 14.5, marketCap: 2.81e10, volume: 18_700_000 },
-  TSLA: { price: 393.52, prevClose: 394.02, high52: 488.54, low52: 214.0, marketCap: 1.26e12, volume: 78_200_000 },
-  AAPL: { price: 345.67, prevClose: 342.43, high52: 360.0, low52: 224.0, marketCap: 5.21e12, volume: 41_900_000 },
-  PLTR: { price: 208.16, prevClose: 207.83, high52: 224.0, low52: 62.0, marketCap: 4.73e11, volume: 63_400_000 },
-  SCHB: { price: 28.5, prevClose: 28.29, high52: 29.8, low52: 22.1, volume: 8_100_000 },
-  SPY: { price: 740.23, prevClose: 734.44, high52: 752.0, low52: 580.0, volume: 52_600_000 },
-  JBLU: { price: 3.5, prevClose: 3.44, high52: 7.4, low52: 2.9, marketCap: 1.22e9, volume: 14_300_000 },
-  SONY: { price: 26.56, prevClose: 26.38, high52: 29.5, low52: 18.2, marketCap: 1.61e11, volume: 7_400_000 },
-  SPCX: { price: 155.15, prevClose: 154.91, high52: 172.0, low52: 118.0, volume: 22_400_000 },
-  QQQ: { price: 680.84, prevClose: 677.26, high52: 695.0, low52: 472.0, volume: 36_800_000 },
-  DIA: { price: 504.53, prevClose: 500.17, high52: 515.0, low52: 392.0, volume: 4_100_000 },
+  NVDA: { price: 141.83, prevClose: 140.81, high52: 158.0, low52: 95.0, marketCap: 3.4039e12, enterpriseValue: 3.3449e12, volume: 192_400_000 },
+  RKLB: { price: 56.44, prevClose: 57.4, high52: 64.2, low52: 14.5, marketCap: 3.8068e10, enterpriseValue: 3.358e10, volume: 18_700_000 },
+  TSLA: { price: 393.52, prevClose: 394.02, high52: 488.54, low52: 214.0, marketCap: 1.5555e12, enterpriseValue: 1.5266e12, volume: 78_200_000 },
+  AAPL: { price: 345.67, prevClose: 342.43, high52: 360.0, low52: 224.0, marketCap: 5.0233e12, enterpriseValue: 5.0524e12, volume: 41_900_000 },
+  PLTR: { price: 208.16, prevClose: 207.83, high52: 224.0, low52: 62.0, marketCap: 5.0156e11, enterpriseValue: 4.9133e11, volume: 63_400_000 },
+  SCHB: { price: 28.5, prevClose: 28.29, high52: 29.8, low52: 22.1, aum: 4.4282e10, isFund: true, volume: 8_100_000 },
+  SPY: { price: 740.23, prevClose: 734.44, high52: 752.0, low52: 580.0, aum: 7.8457e11, isFund: true, volume: 52_600_000 },
+  JBLU: { price: 3.5, prevClose: 3.44, high52: 7.4, low52: 2.9, marketCap: 1.3207e9, enterpriseValue: 9.1487e9, volume: 14_300_000 },
+  SONY: { price: 26.56, prevClose: 26.38, high52: 29.5, low52: 18.2, marketCap: 1.5589e11, enterpriseValue: 1.5926e11, volume: 7_400_000 },
+  SPCX: { price: 155.15, prevClose: 154.91, high52: 172.0, low52: 118.0, marketCap: 2.1071e12, enterpriseValue: 2.0559e12, volume: 22_400_000 },
+  QQQ: { price: 680.84, prevClose: 677.26, high52: 695.0, low52: 472.0, aum: 4.7608e11, isFund: true, volume: 36_800_000 },
+  DIA: { price: 504.53, prevClose: 500.17, high52: 515.0, low52: 392.0, aum: 4.5077e10, isFund: true, volume: 4_100_000 },
 };
 
 export function buildFallbackSeries(
@@ -241,6 +251,9 @@ export function buildFallbackQuote(symbol: string, timeframe: Timeframe = '1D'):
     fiftyTwoWeekLow: ref?.low52 ?? Number((basePrice * 0.61).toFixed(2)),
     volume: ref?.volume,
     marketCap: ref?.marketCap,
+    enterpriseValue: ref?.enterpriseValue,
+    aum: ref?.aum,
+    isFund: ref?.isFund,
     chartPoints: {
       [timeframe]: series,
     },

@@ -8,13 +8,15 @@ import {
   KNOWN_COMPANIES,
   resolveTickerInput,
 } from '../data/defaults';
-import { fetchStockQuote } from '../services/marketData';
+import { fetchBatchFundamentals, fetchStockQuote } from '../services/marketData';
 import { Holding, StockQuote } from '../types';
 import {
+  formatCompactNumber,
   formatCurrency,
   formatShares,
   formatSignedCurrency,
   formatSignedPercent,
+  getCompanyValuation,
 } from '../utils/format';
 import { OrderSide, OrderTicketModal } from './OrderTicketModal';
 import { Sparkline } from './Sparkline';
@@ -92,8 +94,23 @@ export const InvestingView: React.FC<InvestingViewProps> = ({
         setFetchingSymbol(true);
       }
       try {
-        const q = await fetchStockQuote(resolved, '1D', false);
-        onQuoteUpdate(q);
+        const [q, funds] = await Promise.all([
+          fetchStockQuote(resolved, '1D', false),
+          fetchBatchFundamentals([resolved], false),
+        ]);
+        const f = funds[q.symbol];
+        onQuoteUpdate(
+          f
+            ? {
+                ...q,
+                marketCap: f.marketCap ?? q.marketCap,
+                enterpriseValue: f.enterpriseValue ?? q.enterpriseValue,
+                aum: f.aum ?? q.aum,
+                sharesOutstanding: f.sharesOutstanding ?? q.sharesOutstanding,
+                isFund: f.isFund,
+              }
+            : q
+        );
       } finally {
         setFetchingSymbol(false);
       }
@@ -205,6 +222,11 @@ export const InvestingView: React.FC<InvestingViewProps> = ({
                     <p className="mt-0.5 font-mono tabular-nums text-base font-bold text-white">
                       {q ? formatCurrency(q.price) : '—'}
                     </p>
+                    {q?.aum && (
+                      <p className="mt-0.5 font-mono tabular-nums text-[10px] text-[#64748B]">
+                        AUM {formatCompactNumber(q.aum)}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -357,6 +379,19 @@ export const InvestingView: React.FC<InvestingViewProps> = ({
                     ? ` · ${formatCurrency(sharesOwned * livePrice)}`
                     : ' · No active position'}
                 </p>
+                {(() => {
+                  const val = getCompanyValuation(activeQuote);
+                  if (!val.marketCapValue && !val.companyValue) return null;
+                  return (
+                    <p className="mt-0.5 font-mono tabular-nums text-[10px] text-[#64748B] truncate">
+                      {val.isFund
+                        ? `${val.marketCapLabel}: ${formatCompactNumber(val.marketCapValue)}`
+                        : `${val.marketCapLabel}: ${formatCompactNumber(
+                            val.marketCapValue
+                          )} · ${val.companyValueLabel}: ${formatCompactNumber(val.companyValue)}`}
+                    </p>
+                  );
+                })()}
               </div>
               <button
                 type="button"
@@ -592,6 +627,21 @@ export const InvestingView: React.FC<InvestingViewProps> = ({
                       )}
                     </div>
                     <p className="text-[11px] text-[#94A3B8] truncate">{name}</p>
+                    {(() => {
+                      const val = getCompanyValuation(q);
+                      if (!val.marketCapValue && !val.companyValue) return null;
+                      return (
+                        <p className="mt-0.5 font-mono tabular-nums text-[10px] text-[#64748B] truncate">
+                          {val.isFund
+                            ? `${val.marketCapShortLabel} ${formatCompactNumber(val.marketCapValue)}`
+                            : `${val.marketCapShortLabel} ${formatCompactNumber(
+                                val.marketCapValue
+                              )} · ${val.companyValueShortLabel} ${formatCompactNumber(
+                                val.companyValue
+                              )}`}
+                        </p>
+                      );
+                    })()}
                     <div className="mt-1 flex items-baseline gap-2">
                       <span className="font-mono tabular-nums text-xs font-bold text-white">
                         {q ? formatCurrency(q.price) : '—'}

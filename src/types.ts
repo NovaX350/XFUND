@@ -35,6 +35,10 @@ export interface StockQuote {
   fiftyTwoWeekLow: number;
   volume?: number;
   marketCap?: number;
+  enterpriseValue?: number;
+  aum?: number;
+  sharesOutstanding?: number;
+  isFund?: boolean;
   chartPoints: Partial<Record<Timeframe, ChartPoint[]>>;
   sparkline: number[];
   source: QuoteSource;

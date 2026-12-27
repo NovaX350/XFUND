@@ -8,7 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import { TIMEFRAMES } from '../data/defaults';
-import { fetchStockQuote } from '../services/marketData';
+import { fetchBatchFundamentals, fetchStockQuote } from '../services/marketData';
 import { ChartPoint, Holding, StockQuote, Timeframe } from '../types';
 import {
   formatChartTimestamp,
@@ -18,6 +18,7 @@ import {
   formatSignedCurrency,
   formatSignedPercent,
   formatVolume,
+  getCompanyValuation,
 } from '../utils/format';
 import { InteractiveChart } from './InteractiveChart';
 import { OrderSide, OrderTicketModal } from './OrderTicketModal';
@@ -116,10 +117,24 @@ export const StockSheet: React.FC<StockSheetProps> = ({
     let active = true;
     const load = async () => {
       setLoadingChart(true);
-      const q = await fetchStockQuote(symbol, timeframe);
+      const [q, funds] = await Promise.all([
+        fetchStockQuote(symbol, timeframe),
+        fetchBatchFundamentals([symbol], false),
+      ]);
       if (!active) return;
-      setQuote(q);
-      onQuoteUpdate(q);
+      const f = funds[q.symbol];
+      const merged = f
+        ? {
+            ...q,
+            marketCap: f.marketCap ?? q.marketCap,
+            enterpriseValue: f.enterpriseValue ?? q.enterpriseValue,
+            aum: f.aum ?? q.aum,
+            sharesOutstanding: f.sharesOutstanding ?? q.sharesOutstanding,
+            isFund: f.isFund,
+          }
+        : q;
+      setQuote(merged);
+      onQuoteUpdate(merged);
       setLoadingChart(false);
     };
     load();
@@ -420,26 +435,51 @@ export const StockSheet: React.FC<StockSheetProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-3 text-center py-2.5 rounded-xl bg-[#111111] border border-[#222222]">
-              <div>
-                <p className="font-mono text-[10px] uppercase text-[#64748B]">Prev Close</p>
-                <p className="mt-0.5 font-mono tabular-nums text-xs sm:text-sm font-medium text-white">
-                  {quote ? formatCurrency(quote.previousClose) : '—'}
-                </p>
-              </div>
-              <div>
-                <p className="font-mono text-[10px] uppercase text-[#64748B]">Volume</p>
-                <p className="mt-0.5 font-mono tabular-nums text-xs sm:text-sm font-medium text-white">
-                  {formatVolume(quote?.volume)}
-                </p>
-              </div>
-              <div>
-                <p className="font-mono text-[10px] uppercase text-[#64748B]">Market Cap</p>
-                <p className="mt-0.5 font-mono tabular-nums text-xs sm:text-sm font-medium text-white">
-                  {formatCompactNumber(quote?.marketCap)}
-                </p>
-              </div>
-            </div>
+            {(() => {
+              const valuation = getCompanyValuation(quote);
+              return (
+                <div className="rounded-xl bg-[#111111] border border-[#222222] p-3 space-y-2.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+                    <div>
+                      <p className="font-mono text-[10px] uppercase text-[#64748B]">Prev Close</p>
+                      <p className="mt-0.5 font-mono tabular-nums text-xs sm:text-sm font-medium text-white">
+                        {quote ? formatCurrency(quote.previousClose) : '—'}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="font-mono text-[10px] uppercase text-[#64748B]">Volume</p>
+                      <p className="mt-0.5 font-mono tabular-nums text-xs sm:text-sm font-medium text-white">
+                        {formatVolume(quote?.volume)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="font-mono text-[10px] uppercase text-[#64748B]">
+                        {valuation.marketCapLabel}
+                      </p>
+                      <p className="mt-0.5 font-mono tabular-nums text-xs sm:text-sm font-semibold text-white">
+                        {formatCompactNumber(valuation.marketCapValue)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="font-mono text-[10px] uppercase text-[#64748B]">
+                        {valuation.companyValueLabel}
+                      </p>
+                      <p className="mt-0.5 font-mono tabular-nums text-xs sm:text-sm font-semibold text-[#E2E8F0]">
+                        {formatCompactNumber(valuation.companyValue)}
+                      </p>
+                    </div>
+                  </div>
+                  {!valuation.isFund && valuation.companyValue && (
+                    <p className="pt-2 border-t border-[#222222] text-center font-mono text-[10px] text-[#64748B]">
+                      Enterprise Value (Market Cap + Total Debt − Cash)
+                      {quote?.sharesOutstanding
+                        ? ` · ${formatVolume(quote.sharesOutstanding)} Shares Out`
+                        : ''}
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Manual Fractional Position Editor */}
             <div className="rounded-2xl bg-[#111111] border border-[#222222] p-4 space-y-3">

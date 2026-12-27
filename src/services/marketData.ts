@@ -14,7 +14,17 @@ import {
 } from '../types';
 
 const CACHE_STORAGE_KEY = 'xfund_quote_cache_v1';
+const FUNDAMENTALS_STORAGE_KEY = 'xfund_fundamentals_v1';
 const CACHE_TTL_MS = 8_000;
+const FUNDAMENTALS_TTL_MS = 5 * 60_000;
+
+export interface FundamentalData {
+  marketCap?: number;
+  enterpriseValue?: number;
+  aum?: number;
+  sharesOutstanding?: number;
+  isFund: boolean;
+}
 
 interface CachedEntry {
   quote: StockQuote;
@@ -22,6 +32,34 @@ interface CachedEntry {
 }
 
 const memoryCache = new Map<string, CachedEntry>();
+const fundamentalsCache = new Map<string, { data: FundamentalData; fetchedAt: number }>();
+
+function loadFundamentalsCache(): void {
+  if (typeof window === 'undefined' || fundamentalsCache.size > 0) return;
+  try {
+    const raw = localStorage.getItem(FUNDAMENTALS_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, { data: FundamentalData; fetchedAt: number }>;
+    for (const [sym, entry] of Object.entries(parsed)) {
+      if (entry?.data) fundamentalsCache.set(sym, entry);
+    }
+  } catch {
+    // Ignore malformed cache
+  }
+}
+
+function persistFundamentalsCache(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const out: Record<string, { data: FundamentalData; fetchedAt: number }> = {};
+    for (const [sym, entry] of fundamentalsCache.entries()) {
+      out[sym] = entry;
+    }
+    localStorage.setItem(FUNDAMENTALS_STORAGE_KEY, JSON.stringify(out));
+  } catch {
+    // Ignore quota errors
+  }
+}
 
 function loadPersistedCache(): void {
   if (typeof window === 'undefined' || memoryCache.size > 0) return;
@@ -142,6 +180,7 @@ function parseYahooResponse(
 
   const sparkline = downsample(sparkSource, 28);
 
+  const fund = fundamentalsCache.get(symbol)?.data;
   return {
     symbol,
     name: meta.longName || meta.shortName || KNOWN_COMPANIES[symbol] || existing?.name || symbol,
@@ -156,7 +195,14 @@ function parseYahooResponse(
     fiftyTwoWeekHigh,
     fiftyTwoWeekLow,
     volume: typeof meta.regularMarketVolume === 'number' ? meta.regularMarketVolume : existing?.volume,
-    marketCap: typeof meta.marketCap === 'number' ? meta.marketCap : existing?.marketCap,
+    marketCap:
+      typeof meta.marketCap === 'number'
+        ? meta.marketCap
+        : fund?.marketCap ?? existing?.marketCap,
+    enterpriseValue: fund?.enterpriseValue ?? existing?.enterpriseValue,
+    aum: fund?.aum ?? existing?.aum,
+    sharesOutstanding: fund?.sharesOutstanding ?? existing?.sharesOutstanding,
+    isFund: fund?.isFund ?? existing?.isFund,
     chartPoints: mergedCharts,
     sparkline: sparkline.length >= 2 ? sparkline : [prevClose, price],
     source,
@@ -287,18 +333,89 @@ export async function fetchStockQuote(
   return fallback;
 }
 
+export async function fetchBatchFundamentals(
+  symbols: string[],
+  force = false
+): Promise<Record<string, FundamentalData>> {
+  loadFundamentalsCache();
+  const unique = Array.from(new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean)));
+  const out: Record<string, FundamentalData> = {};
+  const toFetch: string[] = [];
+
+  for (const sym of unique) {
+    const cached = fundamentalsCache.get(sym);
+    if (!force && cached && Date.now() - cached.fetchedAt < FUNDAMENTALS_TTL_MS) {
+      out[sym] = cached.data;
+    } else {
+      toFetch.push(sym);
+      if (cached) out[sym] = cached.data;
+    }
+  }
+
+  if (toFetch.length === 0) return out;
+
+  // Fetch in chunks of 45 symbols per request
+  for (let i = 0; i < toFetch.length; i += 45) {
+    const chunk = toFetch.slice(i, i + 45);
+    try {
+      const res = await fetchJsonWithTimeout(
+        `/api/fundamentals?symbols=${encodeURIComponent(chunk.join(','))}`,
+        8000
+      );
+      if (res.ok) {
+        const json = (await res.json()) as { data?: Record<string, FundamentalData> };
+        const entries = json.data || {};
+        const now = Date.now();
+        for (const [sym, data] of Object.entries(entries)) {
+          const upper = sym.toUpperCase();
+          fundamentalsCache.set(upper, { data, fetchedAt: now });
+          out[upper] = data;
+          const mem = memoryCache.get(upper);
+          if (mem) {
+            mem.quote = {
+              ...mem.quote,
+              marketCap: data.marketCap ?? mem.quote.marketCap,
+              enterpriseValue: data.enterpriseValue ?? mem.quote.enterpriseValue,
+              aum: data.aum ?? mem.quote.aum,
+              sharesOutstanding: data.sharesOutstanding ?? mem.quote.sharesOutstanding,
+              isFund: data.isFund,
+            };
+          }
+        }
+        persistFundamentalsCache();
+      }
+    } catch {
+      // Keep cached/fallback valuations intact
+    }
+  }
+
+  return out;
+}
+
 export async function fetchBatchQuotes(
   symbols: string[],
   timeframe: Timeframe = '1D',
   force = false
 ): Promise<Record<string, StockQuote>> {
+  loadFundamentalsCache();
   const unique = Array.from(new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean)));
-  const results = await Promise.all(
-    unique.map((sym) => fetchStockQuote(sym, timeframe, force))
-  );
+  const [results, fundamentals] = await Promise.all([
+    Promise.all(unique.map((sym) => fetchStockQuote(sym, timeframe, force))),
+    fetchBatchFundamentals(unique, false),
+  ]);
   const map: Record<string, StockQuote> = {};
   for (const q of results) {
-    map[q.symbol] = q;
+    const f = fundamentals[q.symbol];
+    map[q.symbol] = f
+      ? {
+          ...q,
+          marketCap: f.marketCap ?? q.marketCap,
+          enterpriseValue: f.enterpriseValue ?? q.enterpriseValue,
+          aum: f.aum ?? q.aum,
+          sharesOutstanding: f.sharesOutstanding ?? q.sharesOutstanding,
+          isFund: f.isFund,
+        }
+      : q;
   }
   return map;
 }

@@ -3,9 +3,11 @@ import { Plus } from 'lucide-react';
 import { KNOWN_COMPANIES } from '../data/defaults';
 import { Holding, StockQuote } from '../types';
 import {
+  formatCompactNumber,
   formatCurrency,
   formatShares,
   formatSignedPercent,
+  getCompanyValuation,
 } from '../utils/format';
 import { Sparkline } from './Sparkline';
 import { StockLogo } from './StockLogo';
@@ -20,7 +22,7 @@ interface WatchlistViewProps {
 }
 
 type FilterMode = 'all' | 'held' | 'watch';
-type SortMode = 'value' | 'change' | 'price' | 'symbol';
+type SortMode = 'value' | 'mcap' | 'change' | 'price' | 'symbol';
 
 export const WatchlistView: React.FC<WatchlistViewProps> = ({
   watchlistSymbols,
@@ -72,6 +74,11 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
         const vb = b.shares * pb;
         if (vb !== va) return vb - va;
         return pb - pa;
+      }
+      if (sort === 'mcap') {
+        const ma = getCompanyValuation(qa).marketCapValue ?? 0;
+        const mb = getCompanyValuation(qb).marketCapValue ?? 0;
+        return mb - ma;
       }
       if (sort === 'change') {
         return (qb?.dayChangePercent ?? 0) - (qa?.dayChangePercent ?? 0);
@@ -127,6 +134,7 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
             className="bg-[#0A0A0A] border border-[#222222] text-[#E2E8F0] font-mono text-[11px] rounded-lg px-2.5 py-1.5 min-h-[32px] focus-visible:outline-none focus-visible:border-[#FFFFFF] cursor-pointer shrink-0"
           >
             <option value="symbol">Sort: A–Z</option>
+            <option value="mcap">Sort: Market Cap</option>
             <option value="value">Sort: Value</option>
             <option value="change">Sort: Change %</option>
             <option value="price">Sort: Price</option>
@@ -190,6 +198,21 @@ export const WatchlistView: React.FC<WatchlistViewProps> = ({
                       )}
                     </div>
                     <p className="mt-0.5 text-xs text-[#94A3B8] truncate">{row.name}</p>
+                    {(() => {
+                      const val = getCompanyValuation(q);
+                      if (!val.marketCapValue && !val.companyValue) return null;
+                      return (
+                        <p className="mt-0.5 font-mono tabular-nums text-[10px] text-[#64748B] truncate">
+                          {val.isFund
+                            ? `${val.marketCapShortLabel} ${formatCompactNumber(val.marketCapValue)}`
+                            : `${val.marketCapShortLabel} ${formatCompactNumber(
+                                val.marketCapValue
+                              )} · ${val.companyValueShortLabel} ${formatCompactNumber(
+                                val.companyValue
+                              )}`}
+                        </p>
+                      );
+                    })()}
                   </div>
                 </div>
 

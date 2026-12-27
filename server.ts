@@ -1,6 +1,7 @@
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import fundamentalsHandler from './api/fundamentals.ts';
 import logoHandler from './api/logo.ts';
 import quoteHandler from './api/quote.ts';
 
@@ -75,6 +76,39 @@ app.get('/api/logo', async (req, res) => {
 app.options('/api/logo', (_req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  res.status(204).end();
+});
+
+// Zero-key Market Cap & Enterprise Value (Company Value) batch proxy matching Vercel api/fundamentals.ts
+app.get('/api/fundamentals', async (req, res) => {
+  await fundamentalsHandler(
+    {
+      method: req.method,
+      query: req.query as Record<string, string | string[] | undefined>,
+    },
+    {
+      status: (code: number) => {
+        res.status(code);
+        return {
+          status: () => {
+            throw new Error('Nested status call not supported');
+          },
+          json: (body: unknown) => res.json(body),
+          setHeader: (name: string, value: string) => res.setHeader(name, value),
+          end: () => res.end(),
+        };
+      },
+      json: (body: unknown) => res.json(body),
+      setHeader: (name: string, value: string) => res.setHeader(name, value),
+      end: () => res.end(),
+    }
+  );
+});
+
+app.options('/api/fundamentals', (_req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
   res.status(204).end();
 });
 

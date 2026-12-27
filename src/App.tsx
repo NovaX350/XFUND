@@ -19,7 +19,7 @@ import {
   STARTER_SYMBOLS,
 } from './data/defaults';
 import { useOnlineStatus } from './hooks/usePWAInstall';
-import { fetchBatchQuotes, fetchStockQuote } from './services/marketData';
+import { fetchBatchFundamentals, fetchBatchQuotes, fetchStockQuote } from './services/marketData';
 import { Holding, MarketStatusInfo, StockQuote, TabId, Timeframe, TradeRecord } from './types';
 import { formatCurrency, formatShares } from './utils/format';
 import { getUSMarketStatus } from './utils/marketHours';
@@ -246,16 +246,24 @@ export default function App() {
   }, [isOnline, timeframe, pollIntervalMs, refreshQuotes]);
 
   const handleQuoteUpdate = useCallback((updated: StockQuote) => {
-    setQuotes((prev) => ({
-      ...prev,
-      [updated.symbol]: {
-        ...updated,
-        chartPoints: {
-          ...(prev[updated.symbol]?.chartPoints || {}),
-          ...updated.chartPoints,
+    setQuotes((prev) => {
+      const existing = prev[updated.symbol];
+      return {
+        ...prev,
+        [updated.symbol]: {
+          ...updated,
+          marketCap: updated.marketCap ?? existing?.marketCap,
+          enterpriseValue: updated.enterpriseValue ?? existing?.enterpriseValue,
+          aum: updated.aum ?? existing?.aum,
+          sharesOutstanding: updated.sharesOutstanding ?? existing?.sharesOutstanding,
+          isFund: updated.isFund ?? existing?.isFund,
+          chartPoints: {
+            ...(existing?.chartPoints || {}),
+            ...updated.chartPoints,
+          },
         },
-      },
-    }));
+      };
+    });
   }, []);
 
   const ensureInWatchlist = useCallback((symbol: string) => {
@@ -512,8 +520,23 @@ export default function App() {
       if (!resolved) return;
       setSearching(true);
       try {
-        const q = await fetchStockQuote(resolved, timeframe, true);
-        handleQuoteUpdate(q);
+        const [q, funds] = await Promise.all([
+          fetchStockQuote(resolved, timeframe, true),
+          fetchBatchFundamentals([resolved], false),
+        ]);
+        const f = funds[q.symbol];
+        handleQuoteUpdate(
+          f
+            ? {
+                ...q,
+                marketCap: f.marketCap ?? q.marketCap,
+                enterpriseValue: f.enterpriseValue ?? q.enterpriseValue,
+                aum: f.aum ?? q.aum,
+                sharesOutstanding: f.sharesOutstanding ?? q.sharesOutstanding,
+                isFund: f.isFund,
+              }
+            : q
+        );
         setSelectedSymbol(q.symbol);
       } finally {
         setSearching(false);
